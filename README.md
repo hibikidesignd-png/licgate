@@ -92,7 +92,7 @@ policy contract (allow / deny / promote-to-error), the itch.io and Godot Asset S
 formatters, and the build-over-build diff that tells a *new* violation from one you
 already accepted.
 
-https://polar.sh/products/e50771ce-7b38-45a7-b38a-030209189b01
+https://hibikidesign.gumroad.com/l/licgate-godot-licence-gate
 
 Honest framing: if you have one addon and one font, this file is enough and you should
 not buy anything.

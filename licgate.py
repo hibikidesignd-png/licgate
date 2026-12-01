@@ -96,6 +96,147 @@ def evidence(unit):
     return found
 
 
+# --- embedded notices -------------------------------------------------------
+#
+# A licence obligation is satisfied by CONTENT, not by a filename. Notices are
+# usually headers: Adobe's glyph lists carry the BSD-3-Clause text as a `#`
+# comment block at the top, fonts carry copyright and licence strings in the
+# `name` table, bundled minified JS carries a `/*! ... */` banner. A gate that
+# only looks at filenames reports "no licence" for every one of those, and a
+# report that says "no licence" when the notice is present is worse than no
+# report: the user learns to distrust the tool.
+#
+# Scope: plain TTF/OTF and WOFF (zlib). WOFF2 is Brotli, which is not in the
+# standard library, so it is skipped and never silently counted as evidence.
+HEADER_CAP = 8192
+FONT_EXT = (".ttf", ".otf", ".ttc", ".woff")
+TEXT_EXT = (".txt", ".csv", ".json", ".js", ".mjs", ".cjs", ".css", ".py",
+            ".gd", ".c", ".h", ".hpp", ".cpp", ".cs", ".md", ".ts", ".java",
+            ".rb", ".rs", ".go", ".lua", ".sh", ".bat", ".ps1", ".yml", ".yaml")
+NAME_IDS = (0, 13, 14)          # copyright, licence description, licence URL
+
+
+def _u16(b, off):
+    return int.from_bytes(b[off:off + 2], "big")
+
+
+def _u32(b, off):
+    return int.from_bytes(b[off:off + 4], "big")
+
+
+def _wrap_sfnt(tag, table):
+    """Minimal one-table sfnt wrapper, so _name_table can parse WOFF-extracted data."""
+    head = (b"\x00\x01\x00\x00" + (1).to_bytes(2, "big") +     # version, numTables
+            (16).to_bytes(2, "big") + (0).to_bytes(2, "big") +  # searchRange, entrySelector
+            (0).to_bytes(2, "big"))                             # rangeShift
+    off = 12 + 16
+    rec = (tag + b"\x00" * 4 + off.to_bytes(4, "big") +
+           len(table).to_bytes(4, "big"))
+    return head + rec + table
+
+
+def _name_table(data):
+    """Concatenated name records 0/13/14 as text, or '' if unreadable."""
+    try:
+        num = _u16(data, 4)
+        if num > 512:                       # garbage, not a font: do not loop
+            return ""
+        table = None
+        for i in range(num):
+            rec = 12 + i * 16
+            if data[rec:rec + 4] == b"name":
+                table = (_u32(data, rec + 8), _u32(data, rec + 12))
+                break
+        if not table:
+            return ""
+        off, length = table
+        blob = data[off:off + length]
+        count, str_off = _u16(blob, 2), _u16(blob, 4)
+        parts = []
+        for i in range(count):
+            rec = 6 + i * 12
+            platform, _enc, _lang = _u16(blob, rec), _u16(blob, rec + 2), \
+                _u16(blob, rec + 4)
+            name_id, size, so = _u16(blob, rec + 6), _u16(blob, rec + 8), \
+                _u16(blob, rec + 10)
+            if name_id not in NAME_IDS:
+                continue
+            raw = blob[str_off + so:str_off + so + size]
+            if platform in (0, 3):
+                parts.append(raw.decode("utf-16-be", "replace"))
+            else:
+                parts.append(raw.decode("latin-1", "replace"))
+        return "\n".join(parts)
+    except (IndexError, ValueError):
+        return ""
+
+
+def font_embedded(path):
+    """Licence text carried inside a font's name table (or '' if none)."""
+    try:
+        if os.path.getsize(path) > 32 * 1024 * 1024:
+            return ""
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if data[:4] == b"wOFF":
+            # WOFF table directory: tag(4) offset(4) compLen(4) origLen(4) csum(4)
+            import zlib
+            num = _u16(data, 12)
+            for i in range(num):
+                rec = 44 + i * 20
+                if data[rec:rec + 4] != b"name":
+                    continue
+                off, clen = _u32(data, rec + 4), _u32(data, rec + 8)
+                table = data[off:off + clen]
+                if clen != _u32(data, rec + 12):
+                    table = zlib.decompress(table)
+                return _name_table(_wrap_sfnt(b"name", table))
+            return ""
+        return _name_table(data)
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def header_embedded(path):
+    """Licence signature found in a text asset's header, or ''."""
+    try:
+        if os.path.getsize(path) > 4 * 1024 * 1024:
+            return ""
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(HEADER_CAP)
+    except OSError:
+        return ""
+    spdx, _obl = classify(head)
+    return head if spdx else ""
+
+
+def embedded_evidence(unit):
+    """[(path, text)] for files that carry a recognisable notice inside them."""
+    found = []
+    for root, dirs, files in os.walk(unit):
+        dirs.sort()
+        for name in sorted(files):
+            low = name.lower()
+            path = os.path.join(root, name)
+            text = ""
+            if low.endswith(FONT_EXT):
+                text = font_embedded(path)
+                if text and not classify(text)[0]:
+                    text = ""
+            elif low.endswith(TEXT_EXT):
+                text = header_embedded(path)
+            if text:
+                found.append((path, text))
+    return found
+
+
+def has_evidence(unit):
+    """True if a directory carries licence evidence in any recognised form."""
+    if evidence(unit):
+        return True
+    return bool(embedded_evidence(unit))
+
+
 def provenance(project):
     """{(path): entry} plus an error string. Missing file is not an error."""
     path = os.path.join(project, "provenance.json")
@@ -146,7 +287,7 @@ def nested_drops(unit):
             inner_files += len(sub_files)
             if any(f.lower().startswith(NAMES) for f in sub_files):
                 has_licence = True
-        if inner_files and not has_licence:
+        if inner_files and not has_licence and not embedded_evidence(root):
             out.append(os.path.relpath(root, unit).replace(os.sep, "/"))
     return out
 
@@ -167,12 +308,23 @@ def scan(project):
                 continue
             rel = (root + "/" + name)
             abs_files = evidence(udir)
+            # Filenames are not evidence. A unit whose notice lives inside the
+            # file it covers (glyph list header, font name table) satisfies the
+            # obligation, and calling that "no licence" is the exact false
+            # positive this tool exists to prevent. Embedded text is folded into
+            # the same evidence list so classify() and the report work unchanged.
+            embedded = embedded_evidence(udir) if not abs_files else []
+            if embedded:
+                abs_files = [p for p, _t in embedded]
             # Paths must be project-relative or the report is not diffable:
             # absolute temp paths change every run and every machine, and the
             # whole point of the JSON artefact is `git diff` between builds.
             files = [os.path.relpath(f, project).replace(os.sep, "/")
                      for f in abs_files]
-            text = "\n".join(read(f) for f in abs_files)
+            if embedded:
+                text = "\n".join(t for _p, t in embedded)
+            else:
+                text = "\n".join(read(f) for f in abs_files)
             spdx, obl = classify(text) if files else (None, None)
             claim = lookup(prov, rel)
             unit = dict(path=rel, license=spdx, license_files=files,
@@ -185,7 +337,9 @@ def scan(project):
                                      detail=detail))
 
             if not files:
-                add("E_NO_LICENSE_FILE", "error", "no licence file inside this unit")
+                add("E_NO_LICENSE_FILE", "error",
+                    "no licence file inside this unit, and no recognised licence "
+                    "text embedded in its assets")
             elif spdx is None:
                 add("E_UNKNOWN_LICENSE", "error",
                     "licence text is not a recognised licence")
@@ -323,6 +477,55 @@ def selftest():
         unit("font", ofl)                                    # W_OFL_RESERVED_FONT_NAME
         unit("nested", mit, sub="vendor/inner")               # W_UNLICENSED_SUBTREE
 
+        # Embedded notices. The glyph list is the case that produced a real
+        # false accusation: its BSD-3-Clause text is a `#` comment block at the
+        # top of the data file and there is no licence-named file anywhere.
+        # A gate that counts filenames calls that a missing licence.
+        glyph = os.path.join(tmp, "addons", "glyphlist")
+        os.makedirs(glyph)
+        with open(os.path.join(glyph, "glyphlist.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("# Copyright 2002-2019 Adobe (http://www.adobe.com/).\n"
+                     "#\n# Redistribution and use in source and binary forms, "
+                     "with or without\n# modification, are permitted provided "
+                     "that the following conditions are met:\n#\n"
+                     "# Redistributions of source code must retain the above "
+                     "copyright notice, this\n# list of conditions and the "
+                     "following disclaimer.\n#\n"
+                     "# Neither the name of Adobe nor the names of its "
+                     "contributors\nA;0041\n")
+        # Control: same unit shape, data file with no notice at all. If the
+        # embedded path is broken, this fixture starts passing and the gate is
+        # blind -- so it is asserted to fire in the same run.
+        bare = os.path.join(tmp, "addons", "baredata")
+        os.makedirs(bare)
+        with open(os.path.join(bare, "table.txt"), "w", encoding="utf-8") as fh:
+            fh.write("A;0041\nB;0042\n")
+
+        # A real font, built here so the name-table path is exercised on a
+        # structure the test owns rather than on a checked-in binary.
+        def build_ttf(path, records):
+            strings, entries = b"", []
+            for name_id, value in records:
+                raw = value.encode("utf-16-be")
+                entries.append((3, 1, 0x0409, name_id, len(raw), len(strings)))
+                strings += raw
+            table = (b"\x00\x00" + len(entries).to_bytes(2, "big") +
+                     (6 + 12 * len(entries)).to_bytes(2, "big"))
+            for ent in entries:
+                for value in ent:
+                    table += value.to_bytes(2, "big")
+            table += strings
+            with open(path, "wb") as fh:
+                fh.write(_wrap_sfnt(b"name", table))
+
+        fontdir = os.path.join(tmp, "fonts", "embfont")
+        os.makedirs(fontdir)
+        build_ttf(os.path.join(fontdir, "Pixel.ttf"),
+                  [(0, "Copyright 2021 Type Barn"),
+                   (13, "This Font Software is licensed under the SIL Open Font "
+                        "License, Version 1.1.")])
+
         # provenance.json drives four more codes. One entry is good, one claims a
         # licence the shipped text does not support, one contradicts it outright.
         with open(os.path.join(tmp, "provenance.json"), "w", encoding="utf-8") as fh:
@@ -349,9 +552,30 @@ def selftest():
             ("addons/noyear", "W_NO_COPYRIGHT_YEAR"),
             ("addons/font", "W_OFL_RESERVED_FONT_NAME"),
             ("addons/nested", "W_UNLICENSED_SUBTREE"),
+            ("addons/baredata", "E_NO_LICENSE_FILE"),
         }
         missing = expected - got
         assert not missing, "codes that stopped firing: %s" % sorted(missing)
+
+        # Both directions of the embedded-notice rule, asserted by name:
+        #  * glyphlist.txt carries the BSD-3-Clause block in its header, so the
+        #    unit must NOT be reported as having no licence.
+        #  * baredata has the same shape with no notice, so it MUST.
+        #  * the font's name table carries OFL, so it must not either.
+        assert ("addons/glyphlist", "E_NO_LICENSE_FILE") not in got, \
+            "embedded header notice was reported as a missing licence"
+        assert ("addons/glyphlist", "E_UNKNOWN_LICENSE") not in got, \
+            "embedded header notice was not recognised as a licence"
+        assert ("addons/baredata", "E_NO_LICENSE_FILE") in got, \
+            "a data file with no notice anywhere must still fail"
+        # The font carries its licence in the name table. Only the two codes that
+        # mean "I found no licence" must be absent; the attribution warning is a
+        # separate, correct finding (no provenance.json entry names the holder).
+        assert not {c for u, c in got if u == "fonts/embfont"} & {
+            "E_NO_LICENSE_FILE", "E_UNKNOWN_LICENSE"}, \
+            "font name table notice was reported as no/unrecognised licence"
+        assert any(u["path"] == "fonts/embfont" and u["license"] == "OFL-1.1"
+                   for u in rep["units"]), rep["units"]
 
         # attribution with no holder: noholder HAS a holder in provenance, so the
         # missing-holder path is exercised by nc, which has none.

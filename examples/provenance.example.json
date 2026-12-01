@@ -1,0 +1,16 @@
+[
+  {
+    "path": "addons/pixel_font",
+    "license": "OFL-1.1",
+    "holder": "Type Barn",
+    "year": "2021",
+    "source": "https://example.com/type-barn/pixel-font"
+  },
+  {
+    "path": "third_party/hex_map",
+    "license": "Apache-2.0",
+    "holder": "Hex Foundry",
+    "year": "2023",
+    "source": "https://example.com/hex-foundry/hex-map"
+  }
+]

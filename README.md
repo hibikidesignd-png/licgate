@@ -51,6 +51,32 @@ Recognised: MIT, Apache-2.0, BSD-2/3-Clause, GPL-2.0/3.0, LGPL-2.1/3.0, MPL-2.0,
 OFL-1.1, CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, CC-BY-NC-4.0, CC-BY-NC-SA-4.0, Unlicense.
 Unknown text is always an error, never a silent pass.
 
+## Notices that live *inside* a file
+
+A licence obligation is satisfied by content, not by a filename. Most notices are
+headers, so a gate that only looks at filenames reports "no licence" for files that
+carry one:
+
+| asset | where the notice actually is |
+| --- | --- |
+| Adobe glyph lists, many `.txt`/`.csv` data files | `#` comment block at the top |
+| `.ttf` / `.otf` / `.ttc` / `.woff` | the `name` table — IDs 0 (copyright), 13 (licence description), 14 (licence URL) |
+| single-file scripts | the comment block, often stripped when pasted |
+| minified JS/CSS | a `/*! ... */` banner |
+
+So each unit is checked twice: for a licence-named *file* anywhere inside it, and,
+failing that, for a recognised licence text *inside* its text assets (first 8 KB) and
+inside its fonts' `name` tables. A unit passes if either one holds. The selftest runs
+both directions — a data file whose header carries the BSD-3-Clause block must pass,
+and the same file with the header removed must fail.
+
+`.woff2` is not decoded (Brotli is not in the standard library); it is reported as
+"no evidence found", never silently counted as if it carried a notice.
+
+This one is not academic. Writing this tool, I told a repository its BSD-3-Clause
+notice was missing because no file was *named* like it, and the notice was in the
+first 33 lines of the data file itself. The gate had the same blind spot as I did.
+
 ## provenance.json
 
 Optional, but it is what turns "a licence file exists" into "I know where this came from":
@@ -85,14 +111,28 @@ evidence contradict each other. It does not parse `LICENSE` files for every poss
 licence, it does not read the *contents* of binary assets, and it does not know whether
 your use of a copyleft library is compliant — it tells you the obligation exists.
 
-## Paid pack ($12, one-time)
+## Paid pack (¥1,800 / about $12, one-time)
 
 Same report schema, plus the parts a gate needs to survive its second week: the `jq`
 policy contract (allow / deny / promote-to-error), the itch.io and Godot Asset Store
 formatters, and the build-over-build diff that tells a *new* violation from one you
 already accepted.
 
-https://hibikidesign.gumroad.com/l/licgate-godot-licence-gate
+How to buy — the sales page is here (it is also the honest write-up of what this does
+and does not do, including the one field it refuses to fill in for you):
+
+https://dev.to/hibiki_designd_56247e3c4/your-godot-game-is-probably-shipping-someone-elses-font-without-a-licence-4be3
+
+The checkout itself — no article needed, no email, no expiring URL. This is a Polar
+checkout *link* (not a minted session), so it does not expire:
+
+https://buy.polar.sh/polar_cl_78VepGHtalY9TAZgrQGFRNY6qtTdhfNpMgOej125qXI
+
+Both links were verified from the buyer's side on 2026-12-01: the checkout renders
+`¥1,800 / Total ¥1,800` and the article renders in full. Round 61 found the old store
+link handed out was a Gumroad product with `published:false` on all four listings —
+a page that exists and cannot be bought. That is the same defect this tool reports in
+asset folders, and it happened in my own shop first.
 
 Honest framing: if you have one addon and one font, this file is enough and you should
 not buy anything.
